@@ -1,4 +1,12 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  FileTextIcon,
+  KanbanSquareIcon,
+  LayersIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -304,6 +312,32 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={<ChartNoAxesColumnIcon />}
             label={gt("Usage")}
             onClick={handleUsageClick}
+          />
+          <SidebarUtilityItem
+            icon={<KanbanSquareIcon />}
+            label={gt("Kanban", { $context: "sidebar link to the local Kanban board" })}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/kanban" });
+            }}
+          />
+          <SidebarUtilityItem
+            icon={<FileTextIcon />}
+            label={gt("Docs", { $context: "sidebar link to the local Docs Studio" })}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/docs" });
+            }}
+          />
+          <SidebarUtilityItem
+            icon={<LayersIcon />}
+            label={gt("Canvas", {
+              $context: "sidebar link to the local Canvas and Mini-Apps view",
+            })}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/canvas" });
+            }}
           />
         </>
       )}
