@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- local single-user JSON snapshot store uses synchronous node builtins isolated from SQLite
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -263,40 +263,53 @@ export class StudioStore {
       this.write(seed);
       return seed;
     }
+    const raw = NodeFS.readFileSync(this.filePath, "utf8");
+    let parsed: Partial<StudioSnapshot>;
     try {
-      const raw = NodeFS.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<StudioSnapshot>;
-      const fallback = createSeedSnapshot();
-      return {
-        taskCounter:
-          typeof parsed.taskCounter === "number" ? parsed.taskCounter : fallback.taskCounter,
-        tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallback.tasks,
-        docs: Array.isArray(parsed.docs) ? parsed.docs : fallback.docs,
-        docRevisions: Array.isArray(parsed.docRevisions)
-          ? parsed.docRevisions
-          : fallback.docRevisions,
-        docProposals: Array.isArray(parsed.docProposals)
-          ? parsed.docProposals
-          : fallback.docProposals,
-        artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : fallback.artifacts,
-        artifactRevisions: Array.isArray(parsed.artifactRevisions)
-          ? parsed.artifactRevisions
-          : fallback.artifactRevisions,
-        personas: Array.isArray(parsed.personas) ? parsed.personas : fallback.personas,
-      };
+      parsed = JSON.parse(raw) as Partial<StudioSnapshot>;
     } catch {
+      // Preserve corrupted file instead of silently wiping user data.
+      const backupPath = `${this.filePath}.corrupt.${DateTime.toEpochMillis(DateTime.nowUnsafe())}.bak`;
+      try {
+        NodeFS.copyFileSync(this.filePath, backupPath);
+      } catch {
+        // Best-effort backup before reseeding.
+      }
       const seed = createSeedSnapshot();
       this.write(seed);
       return seed;
     }
+    const fallback = createSeedSnapshot();
+    return {
+      taskCounter:
+        typeof parsed.taskCounter === "number" ? parsed.taskCounter : fallback.taskCounter,
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallback.tasks,
+      docs: Array.isArray(parsed.docs) ? parsed.docs : fallback.docs,
+      docRevisions: Array.isArray(parsed.docRevisions)
+        ? parsed.docRevisions
+        : fallback.docRevisions,
+      docProposals: Array.isArray(parsed.docProposals)
+        ? parsed.docProposals
+        : fallback.docProposals,
+      artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : fallback.artifacts,
+      artifactRevisions: Array.isArray(parsed.artifactRevisions)
+        ? parsed.artifactRevisions
+        : fallback.artifactRevisions,
+      personas: Array.isArray(parsed.personas) ? parsed.personas : fallback.personas,
+    };
   }
 
   private write(snapshot: StudioSnapshot): void {
     const dir = NodePath.dirname(this.filePath);
     NodeFS.mkdirSync(dir, { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    const tmp = `${this.filePath}.${process.pid}.${NodeCrypto.randomBytes(4).toString("hex")}.tmp`;
     NodeFS.writeFileSync(tmp, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-    NodeFS.renameSync(tmp, this.filePath);
+    try {
+      NodeFS.renameSync(tmp, this.filePath);
+    } catch {
+      NodeFS.copyFileSync(tmp, this.filePath);
+      NodeFS.rmSync(tmp, { force: true });
+    }
   }
 
   getSnapshot(): StudioSnapshot {
@@ -527,6 +540,10 @@ export class StudioStore {
     if (!existing || existing.status !== "pending") {
       return { proposal: null, doc: null };
     }
+    const targetDoc = snap.docs.find((d) => d.id === existing.docId) ?? null;
+    if (decision === "approved" && !targetDoc) {
+      return { proposal: null, doc: null };
+    }
     const now = nowIso();
     const decided: StudioDocProposal = {
       ...existing,
@@ -534,21 +551,38 @@ export class StudioStore {
       decidedAt: now,
     };
     const nextProposals = snap.docProposals.map((p) => (p.id === proposalId ? decided : p));
-    this.write({ ...snap, docProposals: nextProposals });
 
-    if (decision === "approved") {
-      const saved = this.saveDoc({
-        id: existing.docId,
+    if (decision === "approved" && targetDoc) {
+      const nextVersion = targetDoc.version + 1;
+      const updatedDoc: StudioDoc = {
+        ...targetDoc,
+        content: existing.proposedContent,
+        version: nextVersion,
+        updatedBy: existing.author,
+        updatedAt: now,
+      };
+      const revision: StudioDocRevision = {
+        id: createId("drev"),
+        docId: targetDoc.id,
+        version: nextVersion,
         content: existing.proposedContent,
         summary: `Proposta aprovada: ${existing.summary}`,
         author: existing.author,
-        asProposal: false,
+        createdAt: now,
+      };
+      this.write({
+        ...snap,
+        docs: snap.docs.map((d) => (d.id === targetDoc.id ? updatedDoc : d)),
+        docRevisions: [revision, ...snap.docRevisions],
+        docProposals: nextProposals,
       });
-      return { proposal: decided, doc: saved.doc };
+      return { proposal: decided, doc: updatedDoc };
     }
+
+    this.write({ ...snap, docProposals: nextProposals });
     return {
       proposal: decided,
-      doc: snap.docs.find((d) => d.id === existing.docId) ?? null,
+      doc: targetDoc,
     };
   }
 
@@ -622,6 +656,9 @@ export class StudioStore {
     const author = (input.author ?? "Danilo").trim() || "Danilo";
 
     if (input.action === "publish" || input.action === "unpublish") {
+      if (input.action === "publish" && existing.kind === "code") {
+        return null;
+      }
       const updated: StudioArtifact = {
         ...existing,
         published: input.action === "publish",

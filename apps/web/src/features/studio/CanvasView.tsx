@@ -1,4 +1,4 @@
-import { T, useGT, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   Code2Icon,
   ExternalLinkIcon,
@@ -16,9 +16,29 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import { SidebarInset } from "~/components/ui/sidebar";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 
-import { useStudioSnapshot, type StudioArtifact, type StudioArtifactKind } from "./studioApi";
+import { StudioPageShell } from "./StudioPageShell";
+import {
+  resolveStudioPreviewUrl,
+  useStudioSnapshot,
+  type StudioArtifact,
+  type StudioArtifactKind,
+} from "./studioApi";
+
+const ARTIFACT_KINDS: readonly StudioArtifactKind[] = ["html", "svg", "code"];
+
+const KIND_LABELS = {
+  html: msg("HTML Interativo"),
+  svg: msg("SVG Vetorial"),
+  code: msg("Snippet de Código"),
+};
 
 const SANDBOX_CSP_META =
   "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';\">";
@@ -28,14 +48,15 @@ const buildSandboxedDoc = (kind: StudioArtifactKind, code: string): string => {
     return `<!doctype html><html><head><meta charset="utf-8">${SANDBOX_CSP_META}</head><body style="margin:0;min-height:100vh;background:#0c0c09;display:grid;place-items:center">${code}</body></html>`;
   }
   if (/<head[^>]*>/i.test(code)) {
-    return code.replace(/<head[^>]*>/i, (m) => `${m}\n${SANDBOX_CSP_META}`);
+    return code.replace(/<head[^>]*>/i, (match) => `${match}\n${SANDBOX_CSP_META}`);
   }
   return `<!doctype html><html><head><meta charset="utf-8">${SANDBOX_CSP_META}</head><body>${code}</body></html>`;
 };
 
 export function CanvasView() {
   const gt = useGT();
-  const { snapshot, error, mutate } = useStudioSnapshot();
+  const m = useMessages();
+  const { snapshot, error, refresh, mutate } = useStudioSnapshot();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [mode, setMode] = useState<"preview" | "code">("preview");
   const [device, setDevice] = useState<"full" | "mobile">("full");
@@ -56,129 +77,136 @@ export function CanvasView() {
     (r) => current && r.artifactId === current.id,
   );
 
+  const previewHref =
+    current?.published && current.kind !== "code" ? resolveStudioPreviewUrl(current.slug) : null;
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) {
       return;
     }
     setBusy(true);
-    try {
-      const starter =
-        newKind === "svg"
-          ? `<svg width="240" height="140" viewBox="0 0 240 140" xmlns="http://www.w3.org/2000/svg"><rect width="240" height="140" rx="16" fill="#1d1d16"/><text x="120" y="76" text-anchor="middle" fill="#fbfbf9" font-family="sans-serif" font-size="16">${newTitle.trim()}</text></svg>`
-          : `<!doctype html><html><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0c09;color:#fbfbf9;font-family:system-ui"><h1>${newTitle.trim()}</h1></body></html>`;
-      await mutate("/api/studio/artifacts", "POST", {
-        title: newTitle.trim(),
-        kind: newKind,
-        code: starter,
-      });
+    const starter =
+      newKind === "svg"
+        ? `<svg width="240" height="140" viewBox="0 0 240 140" xmlns="http://www.w3.org/2000/svg"><rect width="240" height="140" rx="16" fill="#1d1d16"/><text x="120" y="76" text-anchor="middle" fill="#fbfbf9" font-family="sans-serif" font-size="16">${newTitle.trim()}</text></svg>`
+        : `<!doctype html><html><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0c09;color:#fbfbf9;font-family:system-ui"><h1>${newTitle.trim()}</h1></body></html>`;
+    const created = await mutate("/api/studio/artifacts", {
+      op: "create",
+      title: newTitle.trim(),
+      kind: newKind,
+      code: starter,
+    }).catch(() => null);
+    setBusy(false);
+    if (created) {
       setNewTitle("");
       setCreating(false);
       setMode("preview");
-    } finally {
-      setBusy(false);
     }
   };
 
   return (
-    <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3">
-        <div className="flex items-center gap-2.5">
-          <LayersIcon className="size-4 text-muted-foreground" />
-          <h1 className="text-sm font-semibold text-foreground">
-            <T>Canvas &amp; Mini-Apps</T>
-          </h1>
-          <Badge variant="secondary">{artifacts.length}</Badge>
-        </div>
+    <StudioPageShell
+      activeSection="canvas"
+      icon={<LayersIcon className="size-4 text-muted-foreground" />}
+      title={<T>Canvas &amp; Mini-Apps</T>}
+      breadcrumbLabel={gt("Canvas & Mini-Apps")}
+      badge={artifacts.length}
+      error={error}
+      onRetry={() => void refresh()}
+      toolbar={
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {current ? (
+                <>
+                  <div className="inline-flex rounded-md border border-border p-0.5">
+                    <Button
+                      size="xs"
+                      variant={mode === "preview" ? "secondary" : "ghost"}
+                      onClick={() => setMode("preview")}
+                    >
+                      <EyeIcon className="size-3" />
+                      <T>Preview</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={mode === "code" ? "secondary" : "ghost"}
+                      onClick={() => setMode("code")}
+                    >
+                      <Code2Icon className="size-3" />
+                      <T>Código</T>
+                    </Button>
+                  </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {current && (
-            <>
-              <div className="inline-flex rounded-md border border-border p-0.5">
-                <Button
-                  size="xs"
-                  variant={mode === "preview" ? "secondary" : "ghost"}
-                  onClick={() => setMode("preview")}
-                >
-                  <EyeIcon className="size-3" />
-                  <T>Preview</T>
-                </Button>
-                <Button
-                  size="xs"
-                  variant={mode === "code" ? "secondary" : "ghost"}
-                  onClick={() => setMode("code")}
-                >
-                  <Code2Icon className="size-3" />
-                  <T>Código</T>
-                </Button>
-              </div>
+                  {mode === "preview" ? (
+                    <div className="inline-flex rounded-md border border-border p-0.5">
+                      <Button
+                        size="xs"
+                        variant={device === "full" ? "secondary" : "ghost"}
+                        onClick={() => setDevice("full")}
+                      >
+                        <MonitorIcon className="size-3" />
+                        <T>Full</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={device === "mobile" ? "secondary" : "ghost"}
+                        onClick={() => setDevice("mobile")}
+                      >
+                        <SmartphoneIcon className="size-3" />
+                        <T>Mobile</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
 
-              {mode === "preview" && (
-                <div className="inline-flex rounded-md border border-border p-0.5">
-                  <Button
-                    size="xs"
-                    variant={device === "full" ? "secondary" : "ghost"}
-                    onClick={() => setDevice("full")}
-                  >
-                    <MonitorIcon className="size-3" />
-                    <T>Full</T>
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant={device === "mobile" ? "secondary" : "ghost"}
-                    onClick={() => setDevice("mobile")}
-                  >
-                    <SmartphoneIcon className="size-3" />
-                    <T>390px</T>
-                  </Button>
-                </div>
-              )}
-            </>
-          )}
+            <Button size="sm" onClick={() => setCreating((v) => !v)}>
+              <PlusIcon className="size-3.5" />
+              <T>Novo Artifact</T>
+            </Button>
+          </div>
 
-          <Button size="sm" onClick={() => setCreating((v) => !v)}>
-            <PlusIcon className="size-3.5" />
-            <T>Novo Artifact</T>
-          </Button>
-        </div>
-      </header>
-
-      {creating && (
-        <form
-          onSubmit={(e) => void handleCreate(e)}
-          className="flex flex-wrap items-center gap-2 border-b border-border bg-card/60 px-5 py-3"
-        >
-          <Input
-            aria-label={gt("Título do Artifact")}
-            className="w-64"
-            placeholder={gt("Nome (ex.: Checkout Sheet v1)")}
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            disabled={busy}
-          />
-          <select
-            aria-label={gt("Tipo do Artifact")}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            value={newKind}
-            onChange={(e) => setNewKind(e.target.value as StudioArtifactKind)}
-            disabled={busy}
-          >
-            <option value="html">{gt("HTML Interativo")}</option>
-            <option value="svg">{gt("SVG Vetorial")}</option>
-            <option value="code">{gt("Snippet de Código")}</option>
-          </select>
-          <Button size="sm" type="submit" disabled={busy}>
-            <T>Criar</T>
-          </Button>
-        </form>
-      )}
-
-      {error && (
-        <div className="mx-5 mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive-foreground">
-          {error}
-        </div>
-      )}
-
+          {creating ? (
+            <form
+              onSubmit={(e) => void handleCreate(e)}
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3"
+            >
+              <Input
+                aria-label={gt("Título do Artifact")}
+                className="w-64"
+                placeholder={gt("Nome (ex.: Checkout Sheet v1)")}
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                disabled={busy}
+              />
+              <Select
+                value={newKind}
+                onValueChange={(next) => {
+                  if (next) setNewKind(next);
+                }}
+                disabled={busy}
+              >
+                <SelectTrigger aria-label={gt("Tipo do Artifact")} size="sm" className="w-44">
+                  <SelectValue>{m(KIND_LABELS[newKind])}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {ARTIFACT_KINDS.map((kind) => (
+                    <SelectItem key={kind} value={kind}>
+                      {m(KIND_LABELS[kind])}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <Button size="sm" type="submit" disabled={busy}>
+                <T>Criar</T>
+              </Button>
+            </form>
+          ) : null}
+        </>
+      }
+    >
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[240px_1fr]">
         <div className="min-h-0 border-r border-border bg-card/30">
           <ScrollArea className="h-full">
@@ -205,11 +233,11 @@ export function CanvasView() {
                         {`${art.kind} · v${art.version}`}
                       </div>
                     </div>
-                    {art.published && (
+                    {art.published ? (
                       <Badge size="sm" variant="success">
                         <T>Live</T>
                       </Badge>
-                    )}
+                    ) : null}
                   </button>
                 );
               })}
@@ -226,7 +254,7 @@ export function CanvasView() {
                   <Badge size="sm" variant="secondary">
                     {`v${current.version}`}
                   </Badge>
-                  {revisions.length > 1 && (
+                  {revisions.length > 1 ? (
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="text-2xs text-muted-foreground">
                         <T>Versões:</T>
@@ -238,58 +266,61 @@ export function CanvasView() {
                           variant={rev.version === current.version ? "default" : "outline"}
                           disabled={rev.version === current.version || busy}
                           onClick={() =>
-                            void mutate("/api/studio/artifacts", "PATCH", {
+                            void mutate("/api/studio/artifacts", {
+                              op: "update",
                               id: current.id,
                               action: "use_version",
                               version: rev.version,
-                            })
+                            }).catch(() => undefined)
                           }
                         >
                           {`v${rev.version}`}
                         </Button>
                       ))}
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {current.kind !== "code" && (
+                  {current.kind !== "code" ? (
                     <>
                       <Button
                         size="xs"
                         variant={current.published ? "outline" : "default"}
                         onClick={() =>
-                          void mutate("/api/studio/artifacts", "PATCH", {
+                          void mutate("/api/studio/artifacts", {
+                            op: "update",
                             id: current.id,
                             action: current.published ? "unpublish" : "publish",
-                          })
+                          }).catch(() => undefined)
                         }
                       >
                         <GlobeIcon className="size-3" />
                         {current.published ? gt("Despublicar") : gt("Publicar local")}
                       </Button>
-                      {current.published && (
-                        <a
-                          href={`/api/studio/preview/${current.slug}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex h-6 items-center gap-1 rounded-md border border-border px-2 font-mono text-2xs text-foreground hover:bg-accent"
+                      {previewHref ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          render={
+                            <a href={previewHref} target="_blank" rel="noopener noreferrer" />
+                          }
                         >
                           <T>Abrir isolado</T>
                           <ExternalLinkIcon className="size-3" />
-                        </a>
-                      )}
+                        </Button>
+                      ) : null}
                     </>
-                  )}
+                  ) : null}
                   <Button
                     size="icon-xs"
                     variant="ghost"
                     aria-label={gt("Excluir Artifact")}
                     onClick={() =>
-                      void mutate(
-                        `/api/studio/artifacts?id=${encodeURIComponent(current.id)}`,
-                        "DELETE",
-                      )
+                      void mutate("/api/studio/artifacts", {
+                        op: "delete",
+                        id: current.id,
+                      }).catch(() => undefined)
                     }
                   >
                     <Trash2Icon className="size-3.5" />
@@ -324,16 +355,16 @@ export function CanvasView() {
                       disabled={busy || codeDraft === current.code}
                       onClick={async () => {
                         setBusy(true);
-                        try {
-                          await mutate("/api/studio/artifacts", "PATCH", {
-                            id: current.id,
-                            action: "update_code",
-                            code: codeDraft,
-                          });
+                        const saved = await mutate("/api/studio/artifacts", {
+                          op: "update",
+                          id: current.id,
+                          action: "update_code",
+                          code: codeDraft,
+                        }).catch(() => null);
+                        setBusy(false);
+                        if (saved) {
                           setCodeEdit(null);
                           setMode("preview");
-                        } finally {
-                          setBusy(false);
                         }
                       }}
                     >
@@ -354,6 +385,6 @@ export function CanvasView() {
           )}
         </div>
       </div>
-    </SidebarInset>
+    </StudioPageShell>
   );
 }

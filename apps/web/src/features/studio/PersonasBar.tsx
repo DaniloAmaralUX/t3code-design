@@ -40,20 +40,21 @@ export function PersonasBar({
       return;
     }
     setBusy(true);
-    try {
-      await onCreate({
-        name: name.trim(),
-        handle: handle.trim(),
-        role: role.trim() || gt("Especialista"),
-        instructions: instructions.trim(),
-      });
+    const ok = await onCreate({
+      name: name.trim(),
+      handle: handle.trim(),
+      role: role.trim() || gt("Especialista"),
+      instructions: instructions.trim(),
+    })
+      .then(() => true)
+      .catch(() => false);
+    setBusy(false);
+    if (ok) {
       setName("");
       setHandle("");
       setRole("");
       setInstructions("");
       setAdding(false);
-    } finally {
-      setBusy(false);
     }
   };
 

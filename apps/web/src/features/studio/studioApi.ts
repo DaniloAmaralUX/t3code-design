@@ -1,6 +1,8 @@
 import { msg } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { resolvePrimaryEnvironmentHttpUrl } from "~/environments/primary";
+import { readDesktopPrimaryBearerToken } from "~/environments/primary/desktopAuth";
 import { m } from "~/i18n/messages";
 
 export type StudioTaskStatus = "Backlog" | "Doing" | "Review" | "Done";
@@ -95,21 +97,85 @@ interface StudioSnapshot {
   readonly personas: StudioPersona[];
 }
 
-const requestJson = async <T>(url: string, init?: RequestInit): Promise<T> => {
-  const headers = new Headers(init?.headers);
-  if (!headers.has("Content-Type")) {
+const isSameOriginBrowserPrimary = (): boolean => {
+  if (
+    typeof window === "undefined" ||
+    window.desktopBridge !== undefined ||
+    !window.location.origin.startsWith("http")
+  ) {
+    return false;
+  }
+  return new URL(resolvePrimaryEnvironmentHttpUrl("/")).origin === window.location.origin;
+};
+
+const requestStudioJson = async <T>(
+  pathname: string,
+  options?: { readonly method?: "GET" | "POST"; readonly body?: Record<string, unknown> },
+): Promise<T> => {
+  const url = resolvePrimaryEnvironmentHttpUrl(pathname);
+  const sameOrigin = isSameOriginBrowserPrimary();
+  const headers = new Headers();
+
+  if (options?.body !== undefined) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers,
-  });
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error ?? `HTTP ${res.status}`);
+
+  if (!sameOrigin) {
+    const bearerToken = await readDesktopPrimaryBearerToken();
+    if (bearerToken) {
+      headers.set("Authorization", `Bearer ${bearerToken}`);
+    }
   }
-  return data;
+
+  const res = await fetch(url, {
+    method: options?.method ?? "GET",
+    credentials: sameOrigin ? "include" : "omit",
+    headers,
+    ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+
+  const rawText = await res.text();
+  let parsed: (T & { error?: string }) | null = null;
+  if (rawText.trim().length > 0) {
+    try {
+      parsed = JSON.parse(rawText) as T & { error?: string };
+    } catch {
+      throw new Error(
+        m(msg("Resposta inesperada do servidor local do Studio (HTTP {status})."), {
+          status: res.status,
+        }),
+      );
+    }
+  }
+
+  if (!res.ok || parsed === null) {
+    throw new Error(parsed?.error ?? `HTTP ${res.status}`);
+  }
+  return parsed;
+};
+
+export const fetchStudioSnapshot = (): Promise<StudioSnapshot> =>
+  requestStudioJson<StudioSnapshot>("/api/studio/snapshot");
+
+export const mutateStudio = (
+  pathname:
+    | "/api/studio/tasks"
+    | "/api/studio/docs"
+    | "/api/studio/artifacts"
+    | "/api/studio/personas",
+  body: Record<string, unknown>,
+): Promise<{ snapshot?: StudioSnapshot }> =>
+  requestStudioJson<{ snapshot?: StudioSnapshot }>(pathname, {
+    method: "POST",
+    body,
+  });
+
+export const resolveStudioPreviewUrl = (slug: string): string | null => {
+  try {
+    return resolvePrimaryEnvironmentHttpUrl(`/api/studio/preview/${encodeURIComponent(slug)}`);
+  } catch {
+    return null;
+  }
 };
 
 export const buildThreadPromptUrl = ({
@@ -131,21 +197,21 @@ export const useStudioSnapshot = () => {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
-    try {
-      setError(null);
-      const data = await requestJson<StudioSnapshot>("/api/studio/snapshot");
-      setSnapshot(data);
-    } catch (err) {
+    setError(null);
+    const data = await fetchStudioSnapshot().catch((err: unknown) => {
       setError(err instanceof Error ? err.message : m(msg("Erro ao carregar Studio.")));
-    } finally {
-      setLoading(false);
+      return null;
+    });
+    if (data !== null) {
+      setSnapshot(data);
     }
+    setLoading(false);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial local Studio snapshot from /api/studio/snapshot on mount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial local Studio snapshot from the primary environment backend on mount
   useEffect(() => {
     let cancelled = false;
-    void requestJson<StudioSnapshot>("/api/studio/snapshot")
+    void fetchStudioSnapshot()
       .then((data) => {
         if (!cancelled) {
           setSnapshot(data);
@@ -165,14 +231,21 @@ export const useStudioSnapshot = () => {
   }, []);
 
   const mutate = async (
-    url: string,
-    method: "POST" | "PATCH" | "DELETE",
-    body?: Record<string, unknown>,
+    pathname:
+      | "/api/studio/tasks"
+      | "/api/studio/docs"
+      | "/api/studio/artifacts"
+      | "/api/studio/personas",
+    body: Record<string, unknown>,
   ) => {
-    const res = await requestJson<{ snapshot?: StudioSnapshot }>(url, {
-      method,
-      ...(body ? { body: JSON.stringify(body) } : {}),
+    setError(null);
+    const res = await mutateStudio(pathname, body).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : m(msg("Erro ao salvar no Studio.")));
+      return null;
     });
+    if (res === null) {
+      return null;
+    }
     if (res.snapshot) {
       setSnapshot(res.snapshot);
     } else {
